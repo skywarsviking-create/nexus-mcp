@@ -147,7 +147,7 @@ const server = http.createServer(async (req, res) => {
 const wss = new WebSocketServer({ server });
 
 server.listen(PORT, '0.0.0.0', () => {
-    process.stderr.write(`[Nexus MCP] Servidor HTTP + WebSocket online na porta ${PORT}\n`);
+    process.stderr.write('[Nexus MCP] Servidor HTTP + WebSocket online na porta ' + PORT + '\n');
 });
 
 wss.on('connection', (ws) => {
@@ -164,7 +164,7 @@ wss.on('connection', (ws) => {
                 resolve(msg.result);
             }
         } catch (err) {
-            process.stderr.write(`[Nexus MCP] Erro ao ler resposta da engine: ${err.message}\n`);
+            process.stderr.write('[Nexus MCP] Erro ao ler resposta da engine: ' + err.message + '\n');
         }
     });
 
@@ -180,10 +180,10 @@ function callEngineTool(tool, params = {}, actor = 'MCP') {
             return reject(new Error('Nenhuma instância da Nexus Studio conectada na porta ' + PORT));
         }
 
-        const id = `req_${++requestCounter}`;
+        const id = 'req_' + (++requestCounter);
         const timer = setTimeout(() => {
             pendingRequests.delete(id);
-            reject(new Error(`Timeout ao executar ferramenta ${tool}`));
+            reject(new Error('Timeout ao executar ferramenta ' + tool));
         }, 10000);
 
         pendingRequests.set(id, { resolve, timer });
@@ -251,7 +251,7 @@ rl.on('line', async (line) => {
         sendJsonRpc({
             jsonrpc: '2.0',
             id,
-            error: { code: -32601, message: `Método não suportado: ${method}` }
+            error: { code: -32601, message: 'Método não suportado: ' + method }
         });
     } catch (err) {
         sendJsonRpc({
