@@ -188,6 +188,29 @@ const MCP_TOOLS = [
             },
             required: ['nodeId', 'pixels']
         }
+    },
+    {
+        name: 'play_sound',
+        description: 'Toca um efeito sonoro sintetizado na engine (jump, coin, hit, explosion, win).',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                type: { type: 'string', description: 'Tipo do som: jump, coin, hit, explosion ou win' }
+            }
+        }
+    },
+    {
+        name: 'spawn_particles',
+        description: 'Dispara uma explosão de partículas animadas na cena.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                x: { type: 'number' },
+                y: { type: 'number' },
+                color: { type: 'string' },
+                count: { type: 'number' }
+            }
+        }
     }
 ];
 
