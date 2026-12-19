@@ -1,4 +1,4 @@
-```javascript
+
 #!/usr/bin/env node
 /**
  * Nexus Studio — Servidor MCP (Model Context Protocol) + Bridge WebSocket
