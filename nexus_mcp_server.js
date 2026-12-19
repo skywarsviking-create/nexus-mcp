@@ -159,6 +159,35 @@ const MCP_TOOLS = [
             },
             required: ['message']
         }
+    },
+    {
+        name: 'batch_create_nodes',
+        description: 'Cria vários nodes de uma vez para montar fases inteiras rapidamente.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                nodes: {
+                    type: 'array',
+                    description: 'Lista de objetos { type, name, x, y, width, height, color, text }'
+                }
+            },
+            required: ['nodes']
+        }
+    },
+    {
+        name: 'draw_sprite_pixel',
+        description: 'Desenha um sprite pixel art 16x16 diretamente em um node existente.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                nodeId: { type: 'string', description: 'ID do node alvo' },
+                pixels: {
+                    type: 'array',
+                    description: 'Lista de pixels { x, y, color }'
+                }
+            },
+            required: ['nodeId', 'pixels']
+        }
     }
 ];
 
