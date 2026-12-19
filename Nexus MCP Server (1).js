@@ -1,15 +1,15 @@
+```javascript
 #!/usr/bin/env node
 /**
  * Nexus Studio — Servidor MCP (Model Context Protocol) + Bridge WebSocket
  *
- * Como usar:
- * 1. Instale a dependência WebSocket:
- *    npm install ws
- * 2. Execute o servidor:
- *    node nexus_mcp_server.js
- * 3. Na sua engine (godot_engine.html), abra a aba "Collab" e clique em "Conectar"
- *    usando a URL: ws://localhost:8765
- * 4. Configure este arquivo no seu cliente MCP (ex: Claude Desktop, Cursor) via stdio.
+ * Como usar localmente:
+ * 1. npm install ws
+ * 2. node nexus_mcp_server.js
+ *
+ * Na nuvem (Render, Railway, etc.):
+ * - Build Command: npm install
+ * - Start Command: npm start
  */
 
 const { WebSocketServer } = require('ws');
@@ -59,9 +59,52 @@ const MCP_TOOLS = [
             required: ['id', 'props']
         }
     },
+    {
+        name: 'delete_node',
+        description: 'Exclui um node da cena pelo ID.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: 'ID do node a ser excluído' }
+            },
+            required: ['id']
+        }
+    },
+    {
+        name: 'read_script',
+        description: 'Lê o script GDScript atual (res://player.gd).',
+        inputSchema: { type: 'object', properties: {} }
+    },
+    {
+        name: 'write_script',
+        description: 'Atualiza o conteúdo do script GDScript atual (res://player.gd).',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                content: { type: 'string', description: 'Novo código GDScript' }
+            },
+            required: ['content']
+        }
+    },
+    {
+        name: 'run_game',
+        description: 'Inicia a execução do jogo no viewport.',
+        inputSchema: { type: 'object', properties: {} }
+    },
+    {
+        name: 'stop_game',
+        description: 'Para a execução do jogo no viewport.',
+        inputSchema: { type: 'object', properties: {} }
+    },
+    {
+        name: 'save_project',
+        description: 'Salva o projeto atual.',
+        inputSchema: { type: 'object', properties: {} }
+    }
+];
+
 // Servidor HTTP + WebSocket na mesma porta (obrigatório para hospedagem na nuvem)
 const server = http.createServer(async (req, res) => {
-    // Libera CORS para clientes web e IAs remotas
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
@@ -71,7 +114,6 @@ const server = http.createServer(async (req, res) => {
         return res.end();
     }
 
-    // Rota de status / Health Check
     if (req.method === 'GET' && req.url === '/') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({
@@ -82,7 +124,6 @@ const server = http.createServer(async (req, res) => {
         }));
     }
 
-    // Rota HTTP para chamar ferramentas remotamente (ex: POST /call)
     if (req.method === 'POST' && req.url === '/call') {
         let body = '';
         req.on('data', chunk => { body += chunk; });
@@ -134,11 +175,10 @@ wss.on('connection', (ws) => {
     });
 });
 
-// Envia uma chamada de ferramenta real para a engine via WebSocket
 function callEngineTool(tool, params = {}, actor = 'MCP') {
     return new Promise((resolve, reject) => {
         if (!activeEngineSocket || activeEngineSocket.readyState !== 1) {
-            return reject(new Error('Nenhuma instância da Nexus Studio conectada em ws://localhost:' + WS_PORT));
+            return reject(new Error('Nenhuma instância da Nexus Studio conectada na porta ' + PORT));
         }
 
         const id = `req_${++requestCounter}`;
@@ -152,7 +192,6 @@ function callEngineTool(tool, params = {}, actor = 'MCP') {
     });
 }
 
-// Resposta JSON-RPC 2.0 (protocolo MCP via stdio)
 function sendJsonRpc(response) {
     process.stdout.write(JSON.stringify(response) + '\n');
 }
@@ -223,3 +262,4 @@ rl.on('line', async (line) => {
         });
     }
 });
+```
