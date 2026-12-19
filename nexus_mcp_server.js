@@ -2,13 +2,11 @@
 /**
  * Nexus Studio — Servidor MCP (Model Context Protocol) + Bridge WebSocket
  *
- * Como usar localmente:
- * 1. npm install ws
- * 2. node nexus_mcp_server.js
- *
- * Na nuvem (Render, Railway, etc.):
- * - Build Command: npm install
- * - Start Command: npm start
+ * Rotas na nuvem (Render, Railway, etc.):
+ * - GET  /      -> Status do servidor e da engine
+ * - POST /call  -> Chamada HTTP simples (JSON)
+ * - POST /mcp   -> Conector MCP remoto (Claude Web / Mobile / Desktop)
+ * - WS   /      -> Conexão em tempo real com a engine (godot_engine.html)
  */
 
 const { WebSocketServer } = require('ws');
@@ -102,27 +100,106 @@ const MCP_TOOLS = [
     }
 ];
 
+// Processador JSON-RPC compartilhado (funciona tanto no /mcp HTTP quanto no stdio local)
+async function handleMcpRequest(req) {
+    const { id, method, params } = req || {};
+
+    if (method === 'initialize') {
+        return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+                protocolVersion: '2024-11-05',
+                capabilities: { tools: {} },
+                serverInfo: { name: 'nexus-studio-mcp', version: '1.0.0' }
+            }
+        };
+    }
+
+    if (method === 'notifications/initialized') {
+        return null;
+    }
+
+    if (method === 'tools/list') {
+        return {
+            jsonrpc: '2.0',
+            id,
+            result: { tools: MCP_TOOLS }
+        };
+    }
+
+    if (method === 'tools/call') {
+        const toolName = params?.name;
+        const args = params?.arguments || {};
+        const engineParams = toolName === 'update_node' ? args : (toolName === 'delete_node' ? args.id : (toolName === 'write_script' ? args.content : args));
+        const result = await callEngineTool(toolName, engineParams, 'Claude MCP');
+
+        return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+                content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+            }
+        };
+    }
+
+    return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32601, message: 'Método não suportado: ' + method }
+    };
+}
+
 // Servidor HTTP + WebSocket na mesma porta (obrigatório para hospedagem na nuvem)
 const server = http.createServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Mcp-Session-Id');
 
     if (req.method === 'OPTIONS') {
         res.writeHead(204);
         return res.end();
     }
 
+    // Health check / status
     if (req.method === 'GET' && req.url === '/') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({
             status: 'online',
             server: 'nexus-studio-mcp',
             engineConnected: Boolean(activeEngineSocket && activeEngineSocket.readyState === 1),
+            mcpEndpoint: '/mcp',
             tools: MCP_TOOLS.map(t => t.name)
         }));
     }
 
+    // Endpoint MCP Streamable HTTP para Claude Connectors
+    if (req.method === 'POST' && req.url === '/mcp') {
+        let body = '';
+        req.on('data', chunk => { body += chunk; });
+        req.on('end', async () => {
+            try {
+                const payload = JSON.parse(body || '{}');
+                const response = await handleMcpRequest(payload);
+                if (response === null) {
+                    res.writeHead(202);
+                    return res.end();
+                }
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(response));
+            } catch (err) {
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: null,
+                    error: { code: -32000, message: err.message }
+                }));
+            }
+        });
+        return;
+    }
+
+    // Endpoint HTTP direto para testes rápidos
     if (req.method === 'POST' && req.url === '/call') {
         let body = '';
         req.on('data', chunk => { body += chunk; });
@@ -206,57 +283,13 @@ rl.on('line', async (line) => {
         return;
     }
 
-    const { id, method, params } = req;
-
     try {
-        if (method === 'initialize') {
-            return sendJsonRpc({
-                jsonrpc: '2.0',
-                id,
-                result: {
-                    protocolVersion: '2024-11-05',
-                    capabilities: { tools: {} },
-                    serverInfo: { name: 'nexus-studio-mcp', version: '1.0.0' }
-                }
-            });
-        }
-
-        if (method === 'notifications/initialized') {
-            return;
-        }
-
-        if (method === 'tools/list') {
-            return sendJsonRpc({
-                jsonrpc: '2.0',
-                id,
-                result: { tools: MCP_TOOLS }
-            });
-        }
-
-        if (method === 'tools/call') {
-            const toolName = params?.name;
-            const args = params?.arguments || {};
-            const engineParams = toolName === 'update_node' ? args : (toolName === 'delete_node' ? args.id : (toolName === 'write_script' ? args.content : args));
-            const result = await callEngineTool(toolName, engineParams, 'MCP Client');
-
-            return sendJsonRpc({
-                jsonrpc: '2.0',
-                id,
-                result: {
-                    content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
-                }
-            });
-        }
-
-        sendJsonRpc({
-            jsonrpc: '2.0',
-            id,
-            error: { code: -32601, message: 'Método não suportado: ' + method }
-        });
+        const response = await handleMcpRequest(req);
+        if (response !== null) sendJsonRpc(response);
     } catch (err) {
         sendJsonRpc({
             jsonrpc: '2.0',
-            id,
+            id: req.id,
             error: { code: -32000, message: err.message }
         });
     }
