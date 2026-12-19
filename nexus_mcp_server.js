@@ -1,57 +1,86 @@
 
 /**
- * Nexus Studio — Servidor MCP (Model Context Protocol) + Bridge WebSocket
- *
- * Rotas na nuvem (Render, Railway, etc.):
- * - GET  /      -> Status do servidor e da engine
- * - POST /call  -> Chamada HTTP simples (JSON)
- * - POST /mcp   -> Conector MCP remoto (Claude Web / Mobile / Desktop)
- * - WS   /      -> Conexão em tempo real com a engine (godot_engine.html)
+ * Nexus Studio - Servidor MCP Completo (HTTP + WebSocket + Stdio)
+ * Total de ferramentas: 31
+ * Compatível com: Render / Railway / Termux / PC (Node.js >= 18)
  */
 
 const { WebSocketServer } = require('ws');
 const http = require('http');
+const fs = require('fs');
+const path = require('path');
 const readline = require('readline');
 
-// Na nuvem (Render, Railway, etc.) a porta vem de process.env.PORT
+// Porta (na nuvem vem de process.env.PORT)
 const PORT = Number(process.env.PORT || process.env.NEXUS_WS_PORT || 8765);
+const STATE_FILE = path.join(__dirname, 'nexus_scene_state.json');
+
 let activeEngineSocket = null;
 let requestCounter = 0;
 const pendingRequests = new Map();
+let lastSyncedState = null;
 
-// Definição das ferramentas MCP conectadas à window.NexusAPI da engine
+// Carrega backup em disco se já existir
+try {
+    if (fs.existsSync(STATE_FILE)) {
+        lastSyncedState = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    }
+} catch {
+    lastSyncedState = null;
+}
+
+function saveStateToDisk(state) {
+    try {
+        lastSyncedState = { updatedAt: Date.now(), ...state };
+        fs.writeFileSync(STATE_FILE, JSON.stringify(lastSyncedState, null, 2));
+    } catch (err) {
+        console.error('[Nexus MCP] Erro ao salvar backup em disco:', err.message);
+    }
+}
+
+// Lista completa das 31 ferramentas MCP
 const MCP_TOOLS = [
     {
         name: 'list_nodes',
-        description: 'Lista todos os nodes da cena atual na Nexus Studio.',
+        description: 'Lista todos os nodes da cena atual com esquema consistente (id, name, type, parentId, x, y, width, height, color, text, group, rotation, opacity, spriteUrl, visible).',
         inputSchema: { type: 'object', properties: {} }
     },
     {
+        name: 'get_node',
+        description: 'Obtém os detalhes de um node específico pelo ID.',
+        inputSchema: {
+            type: 'object',
+            properties: { id: { type: 'string', description: 'ID do node' } },
+            required: ['id']
+        }
+    },
+    {
         name: 'create_node',
-        description: 'Cria um novo node na cena atual.',
+        description: 'Cria um novo node na cena (ex: CharacterBody2D, StaticBody2D, Area2D, Sprite2D, Label, Button, Camera2D, CPUParticles2D, AudioStreamPlayer, Timer, Light2D, TileMap).',
         inputSchema: {
             type: 'object',
             properties: {
-                type: { type: 'string', description: 'Tipo do node (ex: Sprite2D, CharacterBody2D, StaticBody2D, Area2D, Label, Node2D)' },
+                type: { type: 'string', description: 'Tipo do node estilo Godot 4' },
                 name: { type: 'string', description: 'Nome do node' },
                 x: { type: 'number', description: 'Posição X' },
                 y: { type: 'number', description: 'Posição Y' },
                 width: { type: 'number', description: 'Largura' },
                 height: { type: 'number', description: 'Altura' },
-                color: { type: 'string', description: 'Cor em hexadecimal (ex: #ef4444)' },
-                text: { type: 'string', description: 'Texto (para Label)' }
-            },
-            required: ['type']
+                color: { type: 'string', description: 'Cor hexadecimal' },
+                text: { type: 'string', description: 'Texto (para Label/Button)' },
+                group: { type: 'string', description: 'Grupo/tag (ex: coin, enemy, ground)' },
+                parentId: { type: 'string', description: 'ID do node pai' }
+            }
         }
     },
     {
         name: 'update_node',
-        description: 'Atualiza propriedades de um node existente na cena.',
+        description: 'Atualiza propriedades de um node existente na cena (x, y, width, height, color, text, group, rotation, opacity, parentId, spriteUrl, name, visible).',
         inputSchema: {
             type: 'object',
             properties: {
                 id: { type: 'string', description: 'ID do node' },
-                props: { type: 'object', description: 'Propriedades para atualizar (x, y, width, height, color, text, name, visible)' }
+                props: { type: 'object', description: 'Propriedades: x, y, width, height, color, text, group, rotation, opacity, parentId, spriteUrl, name, visible' }
             },
             required: ['id', 'props']
         }
@@ -61,69 +90,135 @@ const MCP_TOOLS = [
         description: 'Exclui um node da cena pelo ID.',
         inputSchema: {
             type: 'object',
-            properties: {
-                id: { type: 'string', description: 'ID do node a ser excluído' }
-            },
-            required: ['id']
-        }
-    },
-    {
-        name: 'read_script',
-        description: 'Lê o script GDScript atual (res://player.gd).',
-        inputSchema: { type: 'object', properties: {} }
-    },
-    {
-        name: 'write_script',
-        description: 'Atualiza o conteúdo do script GDScript atual (res://player.gd).',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                content: { type: 'string', description: 'Novo código GDScript' }
-            },
-            required: ['content']
-        }
-    },
-    {
-        name: 'run_game',
-        description: 'Inicia a execução do jogo no viewport.',
-        inputSchema: { type: 'object', properties: {} }
-    },
-    {
-        name: 'stop_game',
-        description: 'Para a execução do jogo no viewport.',
-        inputSchema: { type: 'object', properties: {} }
-    },
-    {
-        name: 'save_project',
-        description: 'Salva o projeto atual.',
-        inputSchema: { type: 'object', properties: {} }
-    },
-    {
-        name: 'get_node',
-        description: 'Retorna os detalhes de um node específico pelo ID.',
-        inputSchema: {
-            type: 'object',
             properties: { id: { type: 'string', description: 'ID do node' } },
             required: ['id']
         }
     },
     {
         name: 'duplicate_node',
-        description: 'Duplica um node existente na cena.',
+        description: 'Duplica um node existente deslocando a cópia para não ficar sobreposta.',
         inputSchema: {
             type: 'object',
-            properties: { id: { type: 'string', description: 'ID do node a duplicar' } },
+            properties: { id: { type: 'string', description: 'ID do node original' } },
             required: ['id']
         }
     },
     {
         name: 'clear_scene',
-        description: 'Remove todos os nodes da cena (mantendo apenas o Main raiz).',
+        description: 'Remove todos os nodes da cena exceto a raiz (node_main). Cria snapshot automático antes.',
         inputSchema: { type: 'object', properties: {} }
     },
     {
+        name: 'set_parent',
+        description: 'Define o node pai (parentId) para criar hierarquia de nodes.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                nodeId: { type: 'string', description: 'ID do node filho' },
+                parentId: { type: 'string', description: 'ID do node pai (ou vazio para raiz)' }
+            },
+            required: ['nodeId']
+        }
+    },
+    {
+        name: 'move_node',
+        description: 'Move um node para novas coordenadas (x, y) e/ou novo pai (parentId).',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                nodeId: { type: 'string', description: 'ID do node' },
+                x: { type: 'number', description: 'Nova posição X' },
+                y: { type: 'number', description: 'Nova posição Y' },
+                parentId: { type: 'string', description: 'Novo parentId' }
+            },
+            required: ['nodeId']
+        }
+    },
+    {
+        name: 'new_scene',
+        description: 'Cria uma nova cena a partir de um template: platformer, topdown ou empty. Cria snapshot automático antes.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                template: { type: 'string', description: 'Template: platformer, topdown ou empty' }
+            }
+        }
+    },
+    {
+        name: 'batch_create_nodes',
+        description: 'Cria vários nodes de uma só vez (ideal para montar fases inteiras). Cria snapshot automático antes.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                nodes: { type: 'array', description: 'Lista de objetos de node para criar' }
+            },
+            required: ['nodes']
+        }
+    },
+    {
+        name: 'batch_update_nodes',
+        description: 'Atualiza vários nodes de uma vez. Cria snapshot automático antes.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                updates: { type: 'array', description: 'Lista de { id, props }' }
+            },
+            required: ['updates']
+        }
+    },
+    {
+        name: 'batch_delete_nodes',
+        description: 'Exclui vários nodes de uma vez pelos IDs. Cria snapshot automático antes.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                ids: { type: 'array', description: 'Lista de IDs' }
+            },
+            required: ['ids']
+        }
+    },
+    {
+        name: 'read_script',
+        description: 'Lê o script atual (res://player.gd), que executa JavaScript real com as variáveis player, keys e NexusGame.',
+        inputSchema: { type: 'object', properties: {} }
+    },
+    {
+        name: 'write_script',
+        description: 'Atualiza o script (res://player.gd). ATENÇÃO: roda JavaScript real no Play (ex: if (keys["ArrowRight"]) player.x += 2; NexusGame.addScore(1);).',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                content: { type: 'string', description: 'Código JavaScript executado no loop do jogo' }
+            },
+            required: ['content']
+        }
+    },
+    {
+        name: 'run_game',
+        description: 'Inicia a execução (Play) do jogo na engine e retorna o estado inicial.',
+        inputSchema: { type: 'object', properties: {} }
+    },
+    {
+        name: 'stop_game',
+        description: 'Para a execução (Stop) do jogo e retorna o placar final.',
+        inputSchema: { type: 'object', properties: {} }
+    },
+    {
+        name: 'get_game_state',
+        description: 'Retorna o estado atual do jogo (isRunning, score, player, activeParticles, totalNodes, settings).',
+        inputSchema: { type: 'object', properties: {} }
+    },
+    {
+        name: 'get_logs',
+        description: 'Lê os últimos logs do console Output da engine.',
+        inputSchema: {
+            type: 'object',
+            properties: { limit: { type: 'number', description: 'Quantidade máxima de logs' } }
+        }
+    },
+    {
         name: 'set_project_settings',
-        description: 'Altera configurações do projeto (bgColor, gridSize, playerSpeed, gravity).',
+        description: 'Atualiza configurações do projeto (bgColor, gridSize, playerSpeed, gravity).',
         inputSchema: {
             type: 'object',
             properties: {
@@ -135,73 +230,39 @@ const MCP_TOOLS = [
         }
     },
     {
-        name: 'get_snapshots',
-        description: 'Lista os snapshots de histórico disponíveis para restauração.',
+        name: 'export_game_html',
+        description: 'Dispara a exportação do jogo pronto como arquivo HTML na engine.',
         inputSchema: { type: 'object', properties: {} }
     },
     {
-        name: 'restore_snapshot',
-        description: 'Restaura a cena e o script para um snapshot anterior.',
-        inputSchema: {
-            type: 'object',
-            properties: { id: { type: 'string', description: 'ID do snapshot' } },
-            required: ['id']
-        }
-    },
-    {
-        name: 'log_message',
-        description: 'Envia uma mensagem para o console Output da engine.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                message: { type: 'string' },
-                type: { type: 'string', description: 'info, success, warn ou error' }
-            },
-            required: ['message']
-        }
-    },
-    {
-        name: 'batch_create_nodes',
-        description: 'Cria vários nodes de uma vez para montar fases inteiras rapidamente.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                nodes: {
-                    type: 'array',
-                    description: 'Lista de objetos { type, name, x, y, width, height, color, text }'
-                }
-            },
-            required: ['nodes']
-        }
-    },
-    {
         name: 'draw_sprite_pixel',
-        description: 'Desenha um sprite pixel art 16x16 diretamente em um node existente.',
+        description: 'Desenha pixel art em PNG e aplica diretamente em um node (padrão 16x16, suporta 32x32 ou 64x64).',
         inputSchema: {
             type: 'object',
             properties: {
                 nodeId: { type: 'string', description: 'ID do node alvo' },
-                pixels: {
-                    type: 'array',
-                    description: 'Lista de pixels { x, y, color }'
-                }
+                size: { type: 'number', description: 'Tamanho do sprite em px (padrão 16)' },
+                pixels: { type: 'array', description: 'Lista de pixels { x, y, color }' }
             },
             required: ['nodeId', 'pixels']
         }
+    },
+    {
+        name: 'screenshot',
+        description: 'Captura um screenshot PNG (dataUrl base64) do viewport 2D atual.',
+        inputSchema: { type: 'object', properties: {} }
     },
     {
         name: 'play_sound',
         description: 'Toca um efeito sonoro sintetizado na engine (jump, coin, hit, explosion, win).',
         inputSchema: {
             type: 'object',
-            properties: {
-                type: { type: 'string', description: 'Tipo do som: jump, coin, hit, explosion ou win' }
-            }
+            properties: { type: { type: 'string', description: 'Tipo: jump, coin, hit, explosion ou win' } }
         }
     },
     {
         name: 'spawn_particles',
-        description: 'Dispara uma explosão de partículas animadas na cena.',
+        description: 'Dispara uma explosão de partículas em qualquer posição X/Y do viewport.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -213,20 +274,90 @@ const MCP_TOOLS = [
         }
     },
     {
-        name: 'send_chat_message',
-        description: 'Envia uma mensagem de chat para aparecer dentro da Nexus Studio para o usuário.',
+        name: 'save_project',
+        description: 'Salva o projeto atual no localStorage e sincroniza backup com o servidor.',
+        inputSchema: { type: 'object', properties: {} }
+    },
+    {
+        name: 'get_snapshots',
+        description: 'Lista todos os snapshots salvos na engine.',
+        inputSchema: { type: 'object', properties: {} }
+    },
+    {
+        name: 'restore_snapshot',
+        description: 'Restaura um snapshot pelo ID.',
+        inputSchema: {
+            type: 'object',
+            properties: { id: { type: 'string', description: 'ID do snapshot' } },
+            required: ['id']
+        }
+    },
+    {
+        name: 'log_message',
+        description: 'Escreve uma mensagem no console Output da engine.',
         inputSchema: {
             type: 'object',
             properties: {
-                message: { type: 'string', description: 'Mensagem de resposta para o usuário' },
-                sender: { type: 'string', description: 'Nome de quem enviou (ex: Claude MCP)' }
+                message: { type: 'string' },
+                type: { type: 'string', description: 'info, success, warn ou error' }
             },
             required: ['message']
         }
+    },
+    {
+        name: 'send_chat_message',
+        description: 'Envia uma mensagem visível no chat / console da engine.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                sender: { type: 'string', description: 'Nome da IA (padrão: Claude MCP)' },
+                message: { type: 'string', description: 'Texto da mensagem' }
+            },
+            required: ['message']
+        }
+    },
+    {
+        name: 'get_chat_messages',
+        description: 'Lê as mensagens enviadas no chat da aba Collab da engine.',
+        inputSchema: {
+            type: 'object',
+            properties: { limit: { type: 'number', description: 'Quantidade máxima de mensagens' } }
+        }
+    },
+    {
+        name: 'ping_server',
+        description: 'Mantém o servidor MCP ativo e retorna o status da engine e do backup em disco.',
+        inputSchema: { type: 'object', properties: {} }
     }
 ];
 
-// Processador JSON-RPC compartilhado (funciona tanto no /mcp HTTP quanto no stdio local)
+// Envia uma chamada para a engine via WebSocket
+function callEngineTool(tool, params, actor = 'Claude MCP') {
+    return new Promise((resolve) => {
+        if (!activeEngineSocket || activeEngineSocket.readyState !== 1) {
+            return resolve({
+                ok: false,
+                error: 'Engine não conectada ao WebSocket. Abra godot_engine.html > aba Collab e clique em Conectar.'
+            });
+        }
+        const id = `req_${++requestCounter}_${Date.now()}`;
+        const timer = setTimeout(() => {
+            pendingRequests.delete(id);
+            resolve({ ok: false, error: `Timeout aguardando resposta da engine para "${tool}"` });
+        }, 12000);
+
+        pendingRequests.set(id, { resolve, timer });
+        try {
+            activeEngineSocket.send(JSON.stringify({ id, tool, params, actor }));
+        } catch (err) {
+            clearTimeout(timer);
+            pendingRequests.delete(id);
+            resolve({ ok: false, error: err.message });
+        }
+    });
+}
+
+// Processa requisições JSON-RPC 2.0 do protocolo MCP
 async function handleMcpRequest(req) {
     const { id, method, params } = req || {};
 
@@ -237,7 +368,7 @@ async function handleMcpRequest(req) {
             result: {
                 protocolVersion: '2024-11-05',
                 capabilities: { tools: {} },
-                serverInfo: { name: 'nexus-studio-mcp', version: '1.0.0' }
+                serverInfo: { name: 'nexus-studio-mcp', version: '2.0.0' }
             }
         };
     }
@@ -257,10 +388,32 @@ async function handleMcpRequest(req) {
     if (method === 'tools/call') {
         const toolName = params?.name;
         const args = params?.arguments || {};
-        const idOnlyTools = ['delete_node', 'get_node', 'duplicate_node', 'restore_snapshot'];
-        const engineParams = idOnlyTools.includes(toolName) ? args.id : (toolName === 'write_script' ? args.content : args);
-        const result = await callEngineTool(toolName, engineParams, 'Claude MCP');
 
+        if (toolName === 'ping_server') {
+            return {
+                jsonrpc: '2.0',
+                id,
+                result: {
+                    content: [{
+                        type: 'text',
+                        text: JSON.stringify({
+                            ok: true,
+                            server: 'online',
+                            engineConnected: Boolean(activeEngineSocket && activeEngineSocket.readyState === 1),
+                            hasDiskBackup: Boolean(lastSyncedState),
+                            toolsCount: MCP_TOOLS.length
+                        }, null, 2)
+                    }]
+                }
+            };
+        }
+
+        const idOnlyTools = ['delete_node', 'get_node', 'duplicate_node', 'restore_snapshot'];
+        const engineParams = idOnlyTools.includes(toolName)
+            ? args.id
+            : (toolName === 'write_script' ? args.content : args);
+
+        const result = await callEngineTool(toolName, engineParams, 'Claude MCP');
         return {
             jsonrpc: '2.0',
             id,
@@ -273,72 +426,61 @@ async function handleMcpRequest(req) {
     return {
         jsonrpc: '2.0',
         id,
-        error: { code: -32601, message: 'Método não suportado: ' + method }
+        error: { code: -32601, message: `Método não suportado: ${method}` }
     };
 }
 
-// Servidor HTTP + WebSocket na mesma porta (obrigatório para hospedagem na nuvem)
-const server = http.createServer(async (req, res) => {
+function sendJsonRpc(obj) {
+    process.stdout.write(JSON.stringify(obj) + '\n');
+}
+
+// Servidor HTTP (Status em GET / e MCP remoto em POST /mcp)
+const server = http.createServer((req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Mcp-Session-Id');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
     if (req.method === 'OPTIONS') {
         res.writeHead(204);
         return res.end();
     }
 
-    // Health check / status
-    if (req.method === 'GET' && req.url === '/') {
+    const urlPath = (req.url || '/').split('?')[0];
+
+    if (req.method === 'GET' && urlPath === '/') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({
             status: 'online',
             server: 'nexus-studio-mcp',
+            version: '2.0.0',
             engineConnected: Boolean(activeEngineSocket && activeEngineSocket.readyState === 1),
+            hasDiskBackup: Boolean(lastSyncedState),
             mcpEndpoint: '/mcp',
+            toolsCount: MCP_TOOLS.length,
             tools: MCP_TOOLS.map(t => t.name)
         }));
     }
 
-    // Endpoint MCP Streamable HTTP para Claude Connectors
-    if (req.method === 'POST' && req.url === '/mcp') {
+    if (req.method === 'POST' && urlPath === '/mcp') {
         let body = '';
         req.on('data', chunk => { body += chunk; });
         req.on('end', async () => {
             try {
                 const payload = JSON.parse(body || '{}');
                 const response = await handleMcpRequest(payload);
-                if (response === null) {
-                    res.writeHead(202);
+                if (!response) {
+                    res.writeHead(204);
                     return res.end();
                 }
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify(response));
             } catch (err) {
-                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.writeHead(400, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({
                     jsonrpc: '2.0',
                     id: null,
-                    error: { code: -32000, message: err.message }
+                    error: { code: -32700, message: err.message }
                 }));
-            }
-        });
-        return;
-    }
-
-    // Endpoint HTTP direto para testes rápidos
-    if (req.method === 'POST' && req.url === '/call') {
-        let body = '';
-        req.on('data', chunk => { body += chunk; });
-        req.on('end', async () => {
-            try {
-                const { tool, params, actor } = JSON.parse(body || '{}');
-                const result = await callEngineTool(tool, params, actor || 'Remote HTTP');
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: true, result }));
-            } catch (err) {
-                res.writeHead(500, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: false, error: err.message }));
             }
         });
         return;
@@ -348,47 +490,47 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({ ok: false, error: 'Rota não encontrada' }));
 });
 
+// Servidor WebSocket acoplado ao servidor HTTP
 const wss = new WebSocketServer({ server });
-
-server.listen(PORT, '0.0.0.0', () => {
-    process.stderr.write('[Nexus MCP] Servidor HTTP + WebSocket online na porta ' + PORT + '\n');
-});
 
 wss.on('connection', (ws) => {
     activeEngineSocket = ws;
     ws.isAlive = true;
-    process.stderr.write('[Nexus MCP] Engine conectada via WebSocket!\n');
+    console.error('[Nexus MCP] Engine conectada via WebSocket');
 
     ws.on('pong', () => {
         ws.isAlive = true;
     });
 
-    ws.on('message', (raw) => {
+    ws.on('message', (data) => {
         try {
-            const msg = JSON.parse(raw.toString());
+            const msg = JSON.parse(data.toString());
             if (msg.type === 'ping') {
-                ws.isAlive = true;
                 ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+                return;
+            }
+            if (msg.type === 'sync_state' && msg.state) {
+                saveStateToDisk(msg.state);
                 return;
             }
             if (msg.id && pendingRequests.has(msg.id)) {
                 const { resolve, timer } = pendingRequests.get(msg.id);
                 clearTimeout(timer);
                 pendingRequests.delete(msg.id);
-                resolve(msg.result);
+                resolve(msg.result !== undefined ? msg.result : msg);
             }
         } catch (err) {
-            process.stderr.write('[Nexus MCP] Erro ao ler resposta da engine: ' + err.message + '\n');
+            console.error('[Nexus MCP] Erro ao processar mensagem WS:', err.message);
         }
     });
 
     ws.on('close', () => {
         if (activeEngineSocket === ws) activeEngineSocket = null;
-        process.stderr.write('[Nexus MCP] Engine desconectada.\n');
+        console.error('[Nexus MCP] Engine desconectada');
     });
 });
 
-// Heartbeat para impedir que o Render/navegador derrube a conexão por inatividade
+// Heartbeat a cada 25 segundos para manter o WebSocket vivo
 setInterval(() => {
     wss.clients.forEach((ws) => {
         if (ws.isAlive === false) return ws.terminate();
@@ -397,57 +539,22 @@ setInterval(() => {
     });
 }, 25000);
 
-// Envia uma chamada de ferramenta para a engine conectada via WebSocket
-function callEngineTool(tool, params = {}, actor = 'Claude MCP') {
-    return new Promise((resolve, reject) => {
-        if (!activeEngineSocket || activeEngineSocket.readyState !== 1) {
-            return resolve({
-                ok: false,
-                error: 'Engine não conectada. Abra o godot_engine.html, vá na aba Collab e clique em Conectar.'
-            });
-        }
-
-        const id = `req_${++requestCounter}_${Date.now()}`;
-        const timer = setTimeout(() => {
-            pendingRequests.delete(id);
-            resolve({ ok: false, error: `Timeout ao executar "${tool}" na engine.` });
-        }, 15000);
-
-        pendingRequests.set(id, { resolve, reject, timer });
-
-        activeEngineSocket.send(JSON.stringify({
-            id,
-            tool,
-            params,
-            actor
-        }));
-    });
+// Auto-ping para ajudar a manter o servidor acordado no Render gratuito
+const SELF_URL = process.env.RENDER_EXTERNAL_URL || process.env.SELF_KEEPALIVE_URL;
+if (SELF_URL) {
+    setInterval(() => {
+        try {
+            const lib = SELF_URL.startsWith('https') ? require('https') : require('http');
+            lib.get(SELF_URL, (res) => res.resume()).on('error', () => {});
+        } catch {}
+    }, 10 * 60 * 1000);
 }
 
-// Helper para enviar resposta JSON-RPC no modo stdio
-function sendJsonRpc(response) {
-    process.stdout.write(JSON.stringify(response) + '\n');
-}
-
-const rl = readline.createInterface({ input: process.stdin, terminal: false });
-
-rl.on('line', async (line) => {
-    if (!line.trim()) return;
-    let req;
-    try {
-        req = JSON.parse(line);
-    } catch {
-        return;
-    }
-
-    try {
-        const response = await handleMcpRequest(req);
-        if (response !== null) sendJsonRpc(response);
-    } catch (err) {
-        sendJsonRpc({
-            jsonrpc: '2.0',
-            id: req.id,
-            error: { code: -32000, message: err.message }
-        });
-    }
+// Inicia o servidor HTTP + WebSocket
+server.listen(PORT, () => {
+    console.error(`[Nexus MCP] Servidor HTTP + WebSocket online na porta ${PORT} (${MCP_TOOLS.length} ferramentas)`);
 });
+
+// Suporte opcional a Stdio (para uso local em clientes MCP desktop)
+if (!process.env.RENDER && process.stdin && process.stdin.isTTY === false) {
+    const rl = readline.createInterface({ input: process.stdin,
