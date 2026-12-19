@@ -211,6 +211,18 @@ const MCP_TOOLS = [
                 count: { type: 'number' }
             }
         }
+    },
+    {
+        name: 'send_chat_message',
+        description: 'Envia uma mensagem de chat para aparecer dentro da Nexus Studio para o usuário.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                message: { type: 'string', description: 'Mensagem de resposta para o usuário' },
+                sender: { type: 'string', description: 'Nome de quem enviou (ex: Claude MCP)' }
+            },
+            required: ['message']
+        }
     }
 ];
 
@@ -344,11 +356,21 @@ server.listen(PORT, '0.0.0.0', () => {
 
 wss.on('connection', (ws) => {
     activeEngineSocket = ws;
+    ws.isAlive = true;
     process.stderr.write('[Nexus MCP] Engine conectada via WebSocket!\n');
+
+    ws.on('pong', () => {
+        ws.isAlive = true;
+    });
 
     ws.on('message', (raw) => {
         try {
             const msg = JSON.parse(raw.toString());
+            if (msg.type === 'ping') {
+                ws.isAlive = true;
+                ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+                return;
+            }
             if (msg.id && pendingRequests.has(msg.id)) {
                 const { resolve, timer } = pendingRequests.get(msg.id);
                 clearTimeout(timer);
@@ -366,24 +388,14 @@ wss.on('connection', (ws) => {
     });
 });
 
-function callEngineTool(tool, params = {}, actor = 'MCP') {
-    return new Promise((resolve, reject) => {
-        if (!activeEngineSocket || activeEngineSocket.readyState !== 1) {
-            return reject(new Error('Nenhuma instância da Nexus Studio conectada na porta ' + PORT));
-        }
-
-        const id = 'req_' + (++requestCounter);
-        const timer = setTimeout(() => {
-            pendingRequests.delete(id);
-            reject(new Error('Timeout ao executar ferramenta ' + tool));
-        }, 10000);
-
-        pendingRequests.set(id, { resolve, timer });
-        activeEngineSocket.send(JSON.stringify({ id, tool, params, actor }));
+// Heartbeat para impedir que o Render/navegador derrube a conexão por inatividade
+setInterval(() => {
+    wss.clients.forEach((ws) => {
+        if (ws.isAlive === false) return ws.terminate();
+        ws.isAlive = false;
+        ws.ping();
     });
-}
-
-function sendJsonRpc(response) {
+}, 25000);
     process.stdout.write(JSON.stringify(response) + '\n');
 }
 
