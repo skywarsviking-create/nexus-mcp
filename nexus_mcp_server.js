@@ -1,7 +1,7 @@
 
 /**
  * Nexus Studio - Servidor MCP Completo (HTTP + WebSocket + Stdio)
- * Total de ferramentas: 31
+ * Total de ferramentas: 32
  * Compatível com: Render / Railway / Termux / PC (Node.js >= 18)
  */
 
@@ -38,7 +38,7 @@ function saveStateToDisk(state) {
     }
 }
 
-// Lista completa das 31 ferramentas MCP
+// Lista completa das 32 ferramentas MCP
 const MCP_TOOLS = [
     {
         name: 'list_nodes',
