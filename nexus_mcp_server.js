@@ -396,6 +396,36 @@ setInterval(() => {
         ws.ping();
     });
 }, 25000);
+
+// Envia uma chamada de ferramenta para a engine conectada via WebSocket
+function callEngineTool(tool, params = {}, actor = 'Claude MCP') {
+    return new Promise((resolve, reject) => {
+        if (!activeEngineSocket || activeEngineSocket.readyState !== 1) {
+            return resolve({
+                ok: false,
+                error: 'Engine não conectada. Abra o godot_engine.html, vá na aba Collab e clique em Conectar.'
+            });
+        }
+
+        const id = `req_${++requestCounter}_${Date.now()}`;
+        const timer = setTimeout(() => {
+            pendingRequests.delete(id);
+            resolve({ ok: false, error: `Timeout ao executar "${tool}" na engine.` });
+        }, 15000);
+
+        pendingRequests.set(id, { resolve, reject, timer });
+
+        activeEngineSocket.send(JSON.stringify({
+            id,
+            tool,
+            params,
+            actor
+        }));
+    });
+}
+
+// Helper para enviar resposta JSON-RPC no modo stdio
+function sendJsonRpc(response) {
     process.stdout.write(JSON.stringify(response) + '\n');
 }
 
