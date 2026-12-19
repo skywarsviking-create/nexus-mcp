@@ -1,0 +1,15 @@
+{
+"name": "nexus-studio-mcp",
+"version": "1.0.0",
+"description": "Servidor MCP remoto (HTTP + WebSocket) para a Nexus Studio",
+"main": "nexus_mcp_server.js",
+"scripts": {
+"start": "node nexus_mcp_server.js"
+},
+"dependencies": {
+"ws": "^8.18.0"
+},
+"engines": {
+"node": ">=18.0.0"
+}
+}
