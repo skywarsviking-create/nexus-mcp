@@ -97,6 +97,68 @@ const MCP_TOOLS = [
         name: 'save_project',
         description: 'Salva o projeto atual.',
         inputSchema: { type: 'object', properties: {} }
+    },
+    {
+        name: 'get_node',
+        description: 'Retorna os detalhes de um node específico pelo ID.',
+        inputSchema: {
+            type: 'object',
+            properties: { id: { type: 'string', description: 'ID do node' } },
+            required: ['id']
+        }
+    },
+    {
+        name: 'duplicate_node',
+        description: 'Duplica um node existente na cena.',
+        inputSchema: {
+            type: 'object',
+            properties: { id: { type: 'string', description: 'ID do node a duplicar' } },
+            required: ['id']
+        }
+    },
+    {
+        name: 'clear_scene',
+        description: 'Remove todos os nodes da cena (mantendo apenas o Main raiz).',
+        inputSchema: { type: 'object', properties: {} }
+    },
+    {
+        name: 'set_project_settings',
+        description: 'Altera configurações do projeto (bgColor, gridSize, playerSpeed, gravity).',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                bgColor: { type: 'string' },
+                gridSize: { type: 'number' },
+                playerSpeed: { type: 'number' },
+                gravity: { type: 'boolean' }
+            }
+        }
+    },
+    {
+        name: 'get_snapshots',
+        description: 'Lista os snapshots de histórico disponíveis para restauração.',
+        inputSchema: { type: 'object', properties: {} }
+    },
+    {
+        name: 'restore_snapshot',
+        description: 'Restaura a cena e o script para um snapshot anterior.',
+        inputSchema: {
+            type: 'object',
+            properties: { id: { type: 'string', description: 'ID do snapshot' } },
+            required: ['id']
+        }
+    },
+    {
+        name: 'log_message',
+        description: 'Envia uma mensagem para o console Output da engine.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                message: { type: 'string' },
+                type: { type: 'string', description: 'info, success, warn ou error' }
+            },
+            required: ['message']
+        }
     }
 ];
 
@@ -131,7 +193,8 @@ async function handleMcpRequest(req) {
     if (method === 'tools/call') {
         const toolName = params?.name;
         const args = params?.arguments || {};
-        const engineParams = toolName === 'update_node' ? args : (toolName === 'delete_node' ? args.id : (toolName === 'write_script' ? args.content : args));
+        const idOnlyTools = ['delete_node', 'get_node', 'duplicate_node', 'restore_snapshot'];
+        const engineParams = idOnlyTools.includes(toolName) ? args.id : (toolName === 'write_script' ? args.content : args);
         const result = await callEngineTool(toolName, engineParams, 'Claude MCP');
 
         return {
