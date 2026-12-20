@@ -541,4 +541,68 @@ wss.on('connection', (ws) => {
         try {
             const msg = JSON.parse(data.toString());
             if (msg.type === 'ping') {
-          
+                      if (msg.type === 'ping') {
+                ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+                return;
+            }
+            if (msg.type === 'chat_message') {
+                const list = Array.isArray(lastSyncedState.chatMessages) ? lastSyncedState.chatMessages : [];
+                list.push({ sender: msg.sender || 'Você', message: msg.message || '', time: msg.time || new Date().toLocaleTimeString('pt-BR'), ts: Date.now() });
+                saveStateToDisk({ chatMessages: list.slice(-100) });
+                return;
+            }
+            if (msg.type === 'sync_state' && msg.state) {
+                saveStateToDisk(msg.state);
+                return;
+            }
+            if (msg.id && pendingRequests.has(msg.id)) {
+                const { resolve, timer } = pendingRequests.get(msg.id);
+                clearTimeout(timer);
+                pendingRequests.delete(msg.id);
+                resolve(msg.result !== undefined ? msg.result : msg);
+            }
+        } catch (err) {
+            console.error('[Nexus MCP] Erro ao processar mensagem WS:', err.message);
+        }
+    });
+
+    ws.on('close', () => {
+        if (activeEngineSocket === ws) activeEngineSocket = null;
+        console.error('[Nexus MCP] Engine desconectada');
+    });
+});
+
+setInterval(() => {
+    wss.clients.forEach((ws) => {
+        if (ws.isAlive === false) return ws.terminate();
+        ws.isAlive = false;
+        ws.ping();
+    });
+}, 25000);
+
+const SELF_URL = process.env.RENDER_EXTERNAL_URL || process.env.SELF_KEEPALIVE_URL;
+if (SELF_URL) {
+    setInterval(() => {
+        try {
+            const lib = SELF_URL.startsWith('https') ? require('https') : require('http');
+            lib.get(SELF_URL, (res) => res.resume()).on('error', () => {});
+        } catch {}
+    }, 10 * 60 * 1000);
+}
+
+server.listen(PORT, () => {
+    console.error(`[Nexus MCP] Servidor HTTP + WebSocket online na porta ${PORT} (${MCP_TOOLS.length} ferramentas)`);
+});
+
+if (!process.env.RENDER && process.stdin && process.stdin.isTTY === false) {
+    const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+    rl.on('line', async (line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        try {
+            const req = JSON.parse(trimmed);
+            const res = await handleMcpRequest(req);
+            if (res) sendJsonRpc(res);
+        } catch {}
+    });
+}
