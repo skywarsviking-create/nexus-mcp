@@ -17,20 +17,26 @@ const STATE_FILE = path.join(__dirname, 'nexus_scene_state.json');
 let activeEngineSocket = null;
 let requestCounter = 0;
 const pendingRequests = new Map();
-let lastSyncedState = null;
+let lastSyncedState = { nodes: [], script: '', settings: {}, snapshots: [], chatMessages: [] };
 
 // Carrega backup em disco se já existir
 try {
     if (fs.existsSync(STATE_FILE)) {
-        lastSyncedState = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+        const loaded = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+        lastSyncedState = Object.assign({ nodes: [], script: '', settings: {}, snapshots: [], chatMessages: [] }, loaded);
     }
 } catch {
-    lastSyncedState = null;
+    lastSyncedState = { nodes: [], script: '', settings: {}, snapshots: [], chatMessages: [] };
 }
 
 function saveStateToDisk(state) {
     try {
-        lastSyncedState = { updatedAt: Date.now(), ...state };
+        lastSyncedState = {
+            ...lastSyncedState,
+            ...state,
+            chatMessages: Array.isArray(state.chatMessages) ? state.chatMessages : (lastSyncedState.chatMessages || []),
+            updatedAt: Date.now()
+        };
         fs.writeFileSync(STATE_FILE, JSON.stringify(lastSyncedState, null, 2));
     } catch (err) {
         console.error('[Nexus MCP] Erro ao salvar backup em disco:', err.message);
@@ -74,12 +80,12 @@ const MCP_TOOLS = [
     },
     {
         name: 'update_node',
-        description: 'Atualiza propriedades de um node existente na cena (x, y, width, height, color, text, group, rotation, opacity, parentId, spriteUrl, name, visible).',
+        description: 'Atualiza propriedades de um node existente na cena. Propriedades aceitas: name, x, y, width, height, color, text, group, rotation, opacity, parentId, spriteUrl, visible.',
         inputSchema: {
             type: 'object',
             properties: {
                 id: { type: 'string', description: 'ID do node' },
-                props: { type: 'object', description: 'Propriedades: x, y, width, height, color, text, group, rotation, opacity, parentId, spriteUrl, name, visible' }
+                props: { type: 'object', description: 'Propriedades: name, x, y, width, height, color, text, group, rotation, opacity, parentId, spriteUrl, visible' }
             },
             required: ['id', 'props']
         }
@@ -178,12 +184,12 @@ const MCP_TOOLS = [
     },
     {
         name: 'read_script',
-        description: 'Lê o script atual (res://player.gd), que executa JavaScript real com as variáveis player, keys e NexusGame.',
+        description: 'Lê o script atual (res://player.gd). IMPORTANTE: apesar da extensão .gd, ele executa JavaScript real no loop de jogo com as variáveis player, keys e NexusGame.',
         inputSchema: { type: 'object', properties: {} }
     },
     {
         name: 'write_script',
-        description: 'Atualiza o script (res://player.gd). ATENÇÃO: roda JavaScript real no Play (ex: if (keys["ArrowRight"]) player.x += 2; NexusGame.addScore(1);).',
+        description: 'Atualiza o script (res://player.gd). IMPORTANTE: apesar da extensão .gd, executa JavaScript real no Play (ex: if (keys["ArrowRight"]) player.x += 2; NexusGame.addScore(1);).',
         inputSchema: {
             type: 'object',
             properties: {
@@ -411,6 +417,29 @@ async function handleMcpRequest(req) {
             : (toolName === 'write_script' ? args.content : args);
 
         const result = await callEngineTool(toolName, engineParams, 'Claude MCP');
+
+        // Screenshot retorna como bloco de imagem real (MCP image content) para a IA enxergar
+        if (toolName === 'screenshot' && result && result.ok && typeof result.dataUrl === 'string') {
+            const base64 = result.dataUrl.replace(/^data:image\/png;base64,/, '');
+            return {
+                jsonrpc: '2.0',
+                id,
+                result: {
+                    content: [
+                        { type: 'image', data: base64, mimeType: 'image/png' },
+                        { type: 'text', text: JSON.stringify({ ok: true, width: result.width, height: result.height }) }
+                    ]
+                }
+            };
+        }
+
+        // Salva mensagens de chat no backup em disco também
+        if (toolName === 'send_chat_message' && result && result.ok) {
+            const list = Array.isArray(lastSyncedState.chatMessages) ? lastSyncedState.chatMessages : [];
+            list.push({ sender: result.sender || 'Claude MCP', message: result.message || args.message, time: new Date().toLocaleTimeString('pt-BR'), ts: Date.now() });
+            saveStateToDisk({ chatMessages: list.slice(-100) });
+        }
+
         return {
             jsonrpc: '2.0',
             id,
@@ -489,9 +518,20 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ server });
 
 wss.on('connection', (ws) => {
+    // Fecha conexão antiga com segurança para evitar loop de duas conexões simultâneas
+    if (activeEngineSocket && activeEngineSocket !== ws) {
+        try { activeEngineSocket.terminate(); } catch {}
+    }
     activeEngineSocket = ws;
     ws.isAlive = true;
     console.error('[Nexus MCP] Engine conectada via WebSocket');
+
+    // Envia backup de chat/estado ao conectar
+    if (lastSyncedState) {
+        try {
+            ws.send(JSON.stringify({ type: 'restore_state', state: lastSyncedState }));
+        } catch {}
+    }
 
     ws.on('pong', () => {
         ws.isAlive = true;
@@ -501,61 +541,4 @@ wss.on('connection', (ws) => {
         try {
             const msg = JSON.parse(data.toString());
             if (msg.type === 'ping') {
-                ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
-                return;
-            }
-            if (msg.type === 'sync_state' && msg.state) {
-                saveStateToDisk(msg.state);
-                return;
-            }
-            if (msg.id && pendingRequests.has(msg.id)) {
-                const { resolve, timer } = pendingRequests.get(msg.id);
-                clearTimeout(timer);
-                pendingRequests.delete(msg.id);
-                resolve(msg.result !== undefined ? msg.result : msg);
-            }
-        } catch (err) {
-            console.error('[Nexus MCP] Erro ao processar mensagem WS:', err.message);
-        }
-    });
-
-    ws.on('close', () => {
-        if (activeEngineSocket === ws) activeEngineSocket = null;
-        console.error('[Nexus MCP] Engine desconectada');
-    });
-});
-
-setInterval(() => {
-    wss.clients.forEach((ws) => {
-        if (ws.isAlive === false) return ws.terminate();
-        ws.isAlive = false;
-        ws.ping();
-    });
-}, 25000);
-
-const SELF_URL = process.env.RENDER_EXTERNAL_URL || process.env.SELF_KEEPALIVE_URL;
-if (SELF_URL) {
-    setInterval(() => {
-        try {
-            const lib = SELF_URL.startsWith('https') ? require('https') : require('http');
-            lib.get(SELF_URL, (res) => res.resume()).on('error', () => {});
-        } catch {}
-    }, 10 * 60 * 1000);
-}
-
-server.listen(PORT, () => {
-    console.error(`[Nexus MCP] Servidor HTTP + WebSocket online na porta ${PORT} (${MCP_TOOLS.length} ferramentas)`);
-});
-
-if (!process.env.RENDER && process.stdin && process.stdin.isTTY === false) {
-    const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-    rl.on('line', async (line) => {
-        const trimmed = line.trim();
-        if (!trimmed) return;
-        try {
-            const req = JSON.parse(trimmed);
-            const res = await handleMcpRequest(req);
-            if (res) sendJsonRpc(res);
-        } catch {}
-    });
-}
+          
