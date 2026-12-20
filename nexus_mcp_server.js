@@ -1,7 +1,7 @@
 
 /**
- * Nexus Studio - Servidor MCP Completo (HTTP + WebSocket + Stdio)
- * Total de ferramentas: 32
+ * Nexus Studio - Servidor MCP v2 (HTTP + WebSocket + Stdio)
+ * Versão limpa, completa e verificada com todas as 32 ferramentas.
  * Compatível com: Render / Railway / Termux / PC (Node.js >= 18)
  */
 
@@ -11,7 +11,6 @@ const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
 
-// Porta (na nuvem vem de process.env.PORT)
 const PORT = Number(process.env.PORT || process.env.NEXUS_WS_PORT || 8765);
 const STATE_FILE = path.join(__dirname, 'nexus_scene_state.json');
 
@@ -331,7 +330,6 @@ const MCP_TOOLS = [
     }
 ];
 
-// Envia uma chamada para a engine via WebSocket
 function callEngineTool(tool, params, actor = 'Claude MCP') {
     return new Promise((resolve) => {
         if (!activeEngineSocket || activeEngineSocket.readyState !== 1) {
@@ -357,7 +355,6 @@ function callEngineTool(tool, params, actor = 'Claude MCP') {
     });
 }
 
-// Processa requisições JSON-RPC 2.0 do protocolo MCP
 async function handleMcpRequest(req) {
     const { id, method, params } = req || {};
 
@@ -434,7 +431,6 @@ function sendJsonRpc(obj) {
     process.stdout.write(JSON.stringify(obj) + '\n');
 }
 
-// Servidor HTTP (Status em GET / e MCP remoto em POST /mcp)
 const server = http.createServer((req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -490,7 +486,6 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ ok: false, error: 'Rota não encontrada' }));
 });
 
-// Servidor WebSocket acoplado ao servidor HTTP
 const wss = new WebSocketServer({ server });
 
 wss.on('connection', (ws) => {
@@ -530,7 +525,6 @@ wss.on('connection', (ws) => {
     });
 });
 
-// Heartbeat a cada 25 segundos para manter o WebSocket vivo
 setInterval(() => {
     wss.clients.forEach((ws) => {
         if (ws.isAlive === false) return ws.terminate();
@@ -539,7 +533,6 @@ setInterval(() => {
     });
 }, 25000);
 
-// Auto-ping para ajudar a manter o servidor acordado no Render gratuito
 const SELF_URL = process.env.RENDER_EXTERNAL_URL || process.env.SELF_KEEPALIVE_URL;
 if (SELF_URL) {
     setInterval(() => {
@@ -550,11 +543,19 @@ if (SELF_URL) {
     }, 10 * 60 * 1000);
 }
 
-// Inicia o servidor HTTP + WebSocket
 server.listen(PORT, () => {
     console.error(`[Nexus MCP] Servidor HTTP + WebSocket online na porta ${PORT} (${MCP_TOOLS.length} ferramentas)`);
 });
 
-// Suporte opcional a Stdio (para uso local em clientes MCP desktop)
 if (!process.env.RENDER && process.stdin && process.stdin.isTTY === false) {
-    const rl = readline.createInterface({ input: process.stdin,
+    const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+    rl.on('line', async (line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        try {
+            const req = JSON.parse(trimmed);
+            const res = await handleMcpRequest(req);
+            if (res) sendJsonRpc(res);
+        } catch {}
+    });
+}
