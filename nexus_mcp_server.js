@@ -540,7 +540,6 @@ wss.on('connection', (ws) => {
     ws.on('message', (data) => {
         try {
             const msg = JSON.parse(data.toString());
-            if (msg.type === 'ping') {
                       if (msg.type === 'ping') {
                 ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
                 return;
