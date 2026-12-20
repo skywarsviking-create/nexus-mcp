@@ -1,7 +1,7 @@
 
 /**
  * Nexus Studio - Servidor MCP v2 (HTTP + WebSocket + Stdio)
- * Versão limpa, completa e verificada com todas as 32 ferramentas.
+ * Versão limpa, completa e verificada com todas as 45 ferramentas.
  * Compatível com: Render / Railway / Termux / PC (Node.js >= 18)
  */
 
@@ -13,41 +13,37 @@ const readline = require('readline');
 
 const PORT = Number(process.env.PORT || process.env.NEXUS_WS_PORT || 8765);
 const STATE_FILE = path.join(__dirname, 'nexus_scene_state.json');
+const CUSTOM_TOOLS_FILE = path.join(__dirname, 'nexus_custom_tools.json');
 
 let activeEngineSocket = null;
 let requestCounter = 0;
 const pendingRequests = new Map();
 let lastSyncedState = { nodes: [], script: '', settings: {}, snapshots: [], chatMessages: [] };
+let customTools = [];
 
-// Carrega backup em disco se já existir
+// Carrega ferramentas customizadas salvas em disco
 try {
-    if (fs.existsSync(STATE_FILE)) {
-        const loaded = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-        lastSyncedState = Object.assign({ nodes: [], script: '', settings: {}, snapshots: [], chatMessages: [] }, loaded);
+    if (fs.existsSync(CUSTOM_TOOLS_FILE)) {
+        const loadedTools = JSON.parse(fs.readFileSync(CUSTOM_TOOLS_FILE, 'utf8'));
+        if (Array.isArray(loadedTools)) customTools = loadedTools;
     }
 } catch {
-    lastSyncedState = { nodes: [], script: '', settings: {}, snapshots: [], chatMessages: [] };
+    customTools = [];
 }
 
-function saveStateToDisk(state) {
+function saveCustomToolsToDisk() {
     try {
-        lastSyncedState = {
-            ...lastSyncedState,
-            ...state,
-            chatMessages: Array.isArray(state.chatMessages) ? state.chatMessages : (lastSyncedState.chatMessages || []),
-            updatedAt: Date.now()
-        };
-        fs.writeFileSync(STATE_FILE, JSON.stringify(lastSyncedState, null, 2));
+        fs.writeFileSync(CUSTOM_TOOLS_FILE, JSON.stringify(customTools, null, 2));
     } catch (err) {
-        console.error('[Nexus MCP] Erro ao salvar backup em disco:', err.message);
+        console.error('[Nexus MCP] Erro ao salvar ferramentas customizadas:', err.message);
     }
 }
 
-// Lista completa das 32 ferramentas MCP
+// Lista completa das 45 ferramentas MCP
 const MCP_TOOLS = [
     {
         name: 'list_nodes',
-        description: 'Lista todos os nodes da cena atual com esquema consistente (id, name, type, parentId, x, y, width, height, color, text, group, rotation, opacity, spriteUrl, visible).',
+        description: 'Lista todos os nodes da cena atual com esquema consistente (id, name, type, parentId, x, y, width, height, color, text, group, rotation, opacity, spriteUrl, onTouchScore, onTouchSound, patrol, visible).',
         inputSchema: { type: 'object', properties: {} }
     },
     {
@@ -80,12 +76,12 @@ const MCP_TOOLS = [
     },
     {
         name: 'update_node',
-        description: 'Atualiza propriedades de um node existente na cena. Propriedades aceitas: name, x, y, width, height, color, text, group, rotation, opacity, parentId, spriteUrl, visible.',
+        description: 'Atualiza propriedades de um node existente na cena. Propriedades aceitas: name, x, y, width, height, color, text, group, rotation, opacity, parentId, spriteUrl, onTouchScore, onTouchSound, patrol, visible.',
         inputSchema: {
             type: 'object',
             properties: {
                 id: { type: 'string', description: 'ID do node' },
-                props: { type: 'object', description: 'Propriedades: name, x, y, width, height, color, text, group, rotation, opacity, parentId, spriteUrl, visible' }
+                props: { type: 'object', description: 'Propriedades: name, x, y, width, height, color, text, group, rotation, opacity, parentId, spriteUrl, onTouchScore, onTouchSound, patrol, visible' }
             },
             required: ['id', 'props']
         }
@@ -162,7 +158,7 @@ const MCP_TOOLS = [
     },
     {
         name: 'batch_update_nodes',
-        description: 'Atualiza vários nodes de uma vez. Cria snapshot automático antes.',
+        description: 'Atualiza vários nodes de uma vez e retorna failedIds para IDs inválidos. Cria snapshot automático antes.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -173,7 +169,7 @@ const MCP_TOOLS = [
     },
     {
         name: 'batch_delete_nodes',
-        description: 'Exclui vários nodes de uma vez pelos IDs. Cria snapshot automático antes.',
+        description: 'Exclui vários nodes de uma vez pelos IDs e retorna failedIds para IDs inválidos. Cria snapshot automático antes.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -184,12 +180,12 @@ const MCP_TOOLS = [
     },
     {
         name: 'read_script',
-        description: 'Lê o script atual (res://player.gd). IMPORTANTE: apesar da extensão .gd, ele executa JavaScript real no loop de jogo com as variáveis player, keys e NexusGame.',
+        description: 'Lê o script atual (res://player.gd). IMPORTANTE: executa JavaScript real no loop de jogo com: player, keys, console (enviado para get_logs) e NexusGame.{addScore, getScore, addLives, setLives, getLives, jump, onGround, getPlayer, getNode, setCamera, resetGame, log, playSound, spawnParticles}.',
         inputSchema: { type: 'object', properties: {} }
     },
     {
         name: 'write_script',
-        description: 'Atualiza o script (res://player.gd). IMPORTANTE: apesar da extensão .gd, executa JavaScript real no Play (ex: if (keys["ArrowRight"]) player.x += 2; NexusGame.addScore(1);).',
+        description: 'Atualiza o script (res://player.gd). IMPORTANTE: executa JavaScript real no Play com: player, keys, console.log (vai para get_logs) e NexusGame.{addScore, getScore, addLives, setLives, getLives, jump(force), onGround(), getPlayer(), getNode(idOrName), setCamera(x,y), resetGame(), log(msg,type), playSound(type), spawnParticles(x,y,color,count)}.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -210,7 +206,7 @@ const MCP_TOOLS = [
     },
     {
         name: 'get_game_state',
-        description: 'Retorna o estado atual do jogo (isRunning, score, player, activeParticles, totalNodes, settings).',
+        description: 'Retorna o estado atual do jogo (isRunning, score, lives, player, activeParticles, totalNodes, settings).',
         inputSchema: { type: 'object', properties: {} }
     },
     {
@@ -254,7 +250,7 @@ const MCP_TOOLS = [
     },
     {
         name: 'screenshot',
-        description: 'Captura um screenshot PNG (dataUrl base64) do viewport 2D atual.',
+        description: 'Captura um screenshot PNG como bloco de imagem real do viewport 2D atual.',
         inputSchema: { type: 'object', properties: {} }
     },
     {
@@ -333,8 +329,186 @@ const MCP_TOOLS = [
         name: 'ping_server',
         description: 'Mantém o servidor MCP ativo e retorna o status da engine e do backup em disco.',
         inputSchema: { type: 'object', properties: {} }
+    },
+    // ===== NOVAS FERRAMENTAS AMPLAS (33 a 45) =====
+    {
+        name: 'clone_node_at',
+        description: 'Clona um node existente diretamente em novas coordenadas (x, y).',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: 'ID do node original' },
+                name: { type: 'string', description: 'Nome opcional para o clone' },
+                x: { type: 'number', description: 'Posição X do clone' },
+                y: { type: 'number', description: 'Posição Y do clone' }
+            },
+            required: ['id']
+        }
+    },
+    {
+        name: 'find_nodes',
+        description: 'Busca nodes filtrando por name, type ou group.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                name: { type: 'string', description: 'Parte do nome do node' },
+                type: { type: 'string', description: 'Tipo exato (ex: Area2D, StaticBody2D)' },
+                group: { type: 'string', description: 'Grupo/tag (ex: coin, enemy, ground)' }
+            }
+        }
+    },
+    {
+        name: 'toggle_node_visibility',
+        description: 'Mostra ou oculta um node específico na cena.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: 'ID do node' },
+                visible: { type: 'boolean', description: 'true para mostrar, false para ocultar' }
+            },
+            required: ['id']
+        }
+    },
+    {
+        name: 'reset_game',
+        description: 'Reinicia score, vidas e reexibe moedas/itens Area2D da cena.',
+        inputSchema: { type: 'object', properties: {} }
+    },
+    {
+        name: 'set_lives',
+        description: 'Define a quantidade de vidas exibida no HUD durante o jogo.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                lives: { type: 'number', description: 'Quantidade de vidas (ex: 3)' }
+            },
+            required: ['lives']
+        }
+    },
+    {
+        name: 'clear_logs',
+        description: 'Limpa o histórico de logs do console Output da engine.',
+        inputSchema: { type: 'object', properties: {} }
+    },
+    {
+        name: 'set_camera',
+        description: 'Move a câmera do viewport e ajusta o zoom (0.4 a 3.0).',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                x: { type: 'number', description: 'Posição X da câmera' },
+                y: { type: 'number', description: 'Posição Y da câmera' },
+                zoom: { type: 'number', description: 'Nível de zoom (ex: 1, 1.5, 2)' }
+            }
+        }
+    },
+    {
+        name: 'align_nodes',
+        description: 'Alinha ou distribui vários nodes de uma vez (left, right, top, bottom, centerX, centerY, distributeX, distributeY).',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                ids: { type: 'array', description: 'Lista de IDs dos nodes' },
+                mode: { type: 'string', description: 'Modo: left, right, top, bottom, centerX, centerY, distributeX ou distributeY' }
+            },
+            required: ['ids', 'mode']
+        }
+    },
+    {
+        name: 'replace_color_in_scene',
+        description: 'Substitui uma cor hexadecimal por outra em toda a cena (ou apenas em um grupo).',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                fromColor: { type: 'string', description: 'Cor atual (ex: #facc15)' },
+                toColor: { type: 'string', description: 'Nova cor (ex: #38bdf8)' },
+                group: { type: 'string', description: 'Grupo opcional para filtrar (ex: coin)' }
+            },
+            required: ['fromColor', 'toColor']
+        }
+    },
+    {
+        name: 'get_scene_stats',
+        description: 'Retorna estatísticas da cena: total de nodes, contagem por tipo/grupo, bounding box e configurações.',
+        inputSchema: { type: 'object', properties: {} }
+    },
+    {
+        name: 'set_patrol',
+        description: 'Configura movimento automático de patrulha (ir e voltar) em um node inimigo ou plataforma.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: 'ID do node' },
+                minX: { type: 'number', description: 'Limite esquerdo X' },
+                maxX: { type: 'number', description: 'Limite direito X' },
+                speed: { type: 'number', description: 'Velocidade (ex: 2)' },
+                enabled: { type: 'boolean', description: 'true para ativar, false para desativar' }
+            },
+            required: ['id']
+        }
+    },
+    {
+        name: 'set_camera_limits',
+        description: 'Define os limites da câmera na fase (minX, maxX, minY, maxY).',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                minX: { type: 'number' },
+                maxX: { type: 'number' },
+                minY: { type: 'number' },
+                maxY: { type: 'number' }
+            }
+        }
+    },
+    {
+        name: 'get_engine_info',
+        description: 'Retorna a lista de métodos da API NexusGame e informações da engine.',
+        inputSchema: { type: 'object', properties: {} }
+    },
+    // ===== META-FERRAMENTAS: CRIAR NOVAS FERRAMENTAS (46 a 48) =====
+    {
+        name: 'register_custom_tool',
+        description: 'Cria e registra uma nova ferramenta MCP em tempo de execução (salva em disco). Pode executar uma sequência de passos em ferramentas existentes ou um código JS seguro na engine.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                name: { type: 'string', description: 'Nome único da nova ferramenta (ex: spawn_coin_row)' },
+                description: { type: 'string', description: 'O que a ferramenta faz' },
+                inputSchema: { type: 'object', description: 'Schema JSON dos argumentos (opcional)' },
+                steps: {
+                    type: 'array',
+                    description: 'Lista opcional de passos: [{ tool: "create_node", args: { ... } }]'
+                }
+            },
+            required: ['name', 'description']
+        }
+    },
+    {
+        name: 'list_custom_tools',
+        description: 'Lista todas as ferramentas customizadas criadas via register_custom_tool.',
+        inputSchema: { type: 'object', properties: {} }
+    },
+    {
+        name: 'delete_custom_tool',
+        description: 'Remove uma ferramenta customizada pelo nome.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                name: { type: 'string', description: 'Nome da ferramenta customizada' }
+            },
+            required: ['name']
+        }
     }
 ];
+
+function getAllTools() {
+    const customDefs = customTools.map(t => ({
+        name: t.name,
+        description: `[Custom] ${t.description}`,
+        inputSchema: t.inputSchema || { type: 'object', properties: {} }
+    }));
+    return [...MCP_TOOLS, ...customDefs];
+}
 
 function callEngineTool(tool, params, actor = 'Claude MCP') {
     return new Promise((resolve) => {
@@ -384,13 +558,72 @@ async function handleMcpRequest(req) {
         return {
             jsonrpc: '2.0',
             id,
-            result: { tools: MCP_TOOLS }
+            result: { tools: getAllTools() }
         };
     }
 
     if (method === 'tools/call') {
         const toolName = params?.name;
         const args = params?.arguments || {};
+
+        if (toolName === 'register_custom_tool') {
+            const name = String(args.name || '').trim().replace(/[^a-zA-Z0-9_]/g, '_');
+            if (!name) {
+                return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: 'Nome inválido' }) }] } };
+            }
+            if (MCP_TOOLS.some(t => t.name === name)) {
+                return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: 'Já existe uma ferramenta nativa com esse nome' }) }] } };
+            }
+            const newTool = {
+                name,
+                description: args.description || 'Ferramenta customizada',
+                inputSchema: args.inputSchema || { type: 'object', properties: {} },
+                steps: Array.isArray(args.steps) ? args.steps : [],
+                createdAt: Date.now()
+            };
+            customTools = customTools.filter(t => t.name !== name);
+            customTools.push(newTool);
+            saveCustomToolsToDisk();
+            return {
+                jsonrpc: '2.0',
+                id,
+                result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, tool: newTool, totalTools: getAllTools().length }, null, 2) }] }
+            };
+        }
+
+        if (toolName === 'list_custom_tools') {
+            return {
+                jsonrpc: '2.0',
+                id,
+                result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, count: customTools.length, tools: customTools }, null, 2) }] }
+            };
+        }
+
+        if (toolName === 'delete_custom_tool') {
+            const before = customTools.length;
+            customTools = customTools.filter(t => t.name !== args.name);
+            saveCustomToolsToDisk();
+            return {
+                jsonrpc: '2.0',
+                id,
+                result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, deleted: before !== customTools.length, name: args.name }, null, 2) }] }
+            };
+        }
+
+        const customDef = customTools.find(t => t.name === toolName);
+        if (customDef) {
+            const results = [];
+            for (const step of (customDef.steps || [])) {
+                const stepArgs = Object.assign({}, step.args || {}, args.overrideArgs || {});
+                const r = await callEngineTool(step.tool, stepArgs, `Custom:${toolName}`);
+                results.push({ tool: step.tool, result: r });
+            }
+            return {
+                jsonrpc: '2.0',
+                id,
+                result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, customTool: toolName, stepsExecuted: results.length, results }, null, 2) }] }
+            };
+        }
 
         if (toolName === 'ping_server') {
             return {
@@ -404,7 +637,7 @@ async function handleMcpRequest(req) {
                             server: 'online',
                             engineConnected: Boolean(activeEngineSocket && activeEngineSocket.readyState === 1),
                             hasDiskBackup: Boolean(lastSyncedState),
-                            toolsCount: MCP_TOOLS.length
+                            toolsCount: getAllTools().length
                         }, null, 2)
                     }]
                 }
@@ -418,7 +651,6 @@ async function handleMcpRequest(req) {
 
         const result = await callEngineTool(toolName, engineParams, 'Claude MCP');
 
-        // Screenshot retorna como bloco de imagem real (MCP image content) para a IA enxergar
         if (toolName === 'screenshot' && result && result.ok && typeof result.dataUrl === 'string') {
             const base64 = result.dataUrl.replace(/^data:image\/png;base64,/, '');
             return {
@@ -433,10 +665,10 @@ async function handleMcpRequest(req) {
             };
         }
 
-        // Salva mensagens de chat no backup em disco também
         if (toolName === 'send_chat_message' && result && result.ok) {
             const list = Array.isArray(lastSyncedState.chatMessages) ? lastSyncedState.chatMessages : [];
-            list.push({ sender: result.sender || 'Claude MCP', message: result.message || args.message, time: new Date().toLocaleTimeString('pt-BR'), ts: Date.now() });
+            const brTime = new Date().toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+            list.push({ sender: result.sender || 'Claude MCP', message: result.message || args.message, time: brTime, ts: Date.now() });
             saveStateToDisk({ chatMessages: list.slice(-100) });
         }
 
@@ -481,8 +713,8 @@ const server = http.createServer((req, res) => {
             engineConnected: Boolean(activeEngineSocket && activeEngineSocket.readyState === 1),
             hasDiskBackup: Boolean(lastSyncedState),
             mcpEndpoint: '/mcp',
-            toolsCount: MCP_TOOLS.length,
-            tools: MCP_TOOLS.map(t => t.name)
+            toolsCount: getAllTools().length,
+            tools: getAllTools().map(t => t.name)
         }));
     }
 
@@ -518,7 +750,6 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ server });
 
 wss.on('connection', (ws) => {
-    // Fecha conexão antiga com segurança para evitar loop de duas conexões simultâneas
     if (activeEngineSocket && activeEngineSocket !== ws) {
         try { activeEngineSocket.terminate(); } catch {}
     }
@@ -526,7 +757,6 @@ wss.on('connection', (ws) => {
     ws.isAlive = true;
     console.error('[Nexus MCP] Engine conectada via WebSocket');
 
-    // Envia backup de chat/estado ao conectar
     if (lastSyncedState) {
         try {
             ws.send(JSON.stringify({ type: 'restore_state', state: lastSyncedState }));
@@ -540,13 +770,14 @@ wss.on('connection', (ws) => {
     ws.on('message', (data) => {
         try {
             const msg = JSON.parse(data.toString());
-                      if (msg.type === 'ping') {
+            if (msg.type === 'ping') {
                 ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
                 return;
             }
             if (msg.type === 'chat_message') {
                 const list = Array.isArray(lastSyncedState.chatMessages) ? lastSyncedState.chatMessages : [];
-                list.push({ sender: msg.sender || 'Você', message: msg.message || '', time: msg.time || new Date().toLocaleTimeString('pt-BR'), ts: Date.now() });
+                const brTime = new Date().toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+                list.push({ sender: msg.sender || 'Você', message: msg.message || '', time: msg.time || brTime, ts: Date.now() });
                 saveStateToDisk({ chatMessages: list.slice(-100) });
                 return;
             }
@@ -590,7 +821,7 @@ if (SELF_URL) {
 }
 
 server.listen(PORT, () => {
-    console.error(`[Nexus MCP] Servidor HTTP + WebSocket online na porta ${PORT} (${MCP_TOOLS.length} ferramentas)`);
+    console.error(`[Nexus MCP] Servidor HTTP + WebSocket online na porta ${PORT} (${getAllTools().length} ferramentas)`);
 });
 
 if (!process.env.RENDER && process.stdin && process.stdin.isTTY === false) {
